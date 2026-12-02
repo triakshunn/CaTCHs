@@ -1,0 +1,57 @@
+<!-- Planar RABBIT (five_link_walker.urdf from pczhao/TA_GaitDesign), hand-ported.
+     Masses, CoM offsets, pitch inertias and lengths from the URDF / GenParams_RABBIT.m.
+     Rotor inertia 0.000332 kg m^2 x gear 50^2 = 0.83 kg m^2 per joint (Liu's generated Mmat includes it) -> armature.
+     Joint order (qpos): rootx, rootz, pitch(torso), q1_right, q2_right, q1_left, q2_left  == Liu's q order. -->
+<mujoco model="rabbit_planar">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.00025" gravity="0 0 -9.8" integrator="implicitfast" cone="elliptic" impratio="10"/>
+  <default>
+    <joint armature="0.83" damping="0"/>
+    <geom contype="0" conaffinity="0" rgba="0.3 0.3 0.8 1"/>
+    <motor ctrlrange="-1500 1500"/>
+  </default>
+  <worldbody>
+    <geom name="floor" type="plane" size="50 2 0.1" contype="1" conaffinity="1" friction="1 0.005 0.0001" rgba="0.8 0.8 0.8 1"
+          solref="0.002 1" solimp="0.95 0.99 0.001"/>
+    <body name="torso" pos="0 0 0">
+      <joint name="rootx" type="slide" axis="1 0 0" armature="0"/>
+      <joint name="rootz" type="slide" axis="0 0 1" armature="0"/>
+      <joint name="pitch" type="hinge" axis="0 1 0" armature="0"/>
+      <inertial pos="0 0 0.24" mass="12" diaginertia="0.7 1.33 0.7"/>
+      <geom type="capsule" fromto="0 0 0 0 0 0.63" size="0.025" rgba="0.1 0.1 0.1 1"/>
+      <site name="hip" pos="0 0 0"/>
+      <body name="right_thigh" pos="0 0 0">
+        <joint name="q1_right" type="hinge" axis="0 1 0"/>
+        <inertial pos="0 0 0.11" mass="6.8" diaginertia="0.3 0.47 0.3"/>
+        <geom type="capsule" fromto="0 0 0 0 0 0.4" size="0.02" rgba="0.2 0.3 0.9 1"/>
+        <body name="right_shin" pos="0 0 0.4">
+          <joint name="q2_right" type="hinge" axis="0 1 0"/>
+          <inertial pos="0 0 0.24" mass="3.2" diaginertia="0.12 0.2 0.12"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.4" size="0.018" rgba="0.2 0.3 0.9 1"/>
+          <geom name="right_toe" type="sphere" pos="0 0 0.4" size="0.005" contype="1" conaffinity="1" friction="1 0.005 0.0001"
+                solref="0.002 1" solimp="0.95 0.99 0.001"/>
+          <site name="right_toe" pos="0 0 0.4"/>
+        </body>
+      </body>
+      <body name="left_thigh" pos="0 0 0">
+        <joint name="q1_left" type="hinge" axis="0 1 0"/>
+        <inertial pos="0 0 0.11" mass="6.8" diaginertia="0.3 0.47 0.3"/>
+        <geom type="capsule" fromto="0 0 0 0 0 0.4" size="0.02" rgba="0.9 0.2 0.2 1"/>
+        <body name="left_shin" pos="0 0 0.4">
+          <joint name="q2_left" type="hinge" axis="0 1 0"/>
+          <inertial pos="0 0 0.24" mass="3.2" diaginertia="0.12 0.2 0.12"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.4" size="0.018" rgba="0.9 0.2 0.2 1"/>
+          <geom name="left_toe" type="sphere" pos="0 0 0.4" size="0.005" contype="1" conaffinity="1" friction="1 0.005 0.0001"
+                solref="0.002 1" solimp="0.95 0.99 0.001"/>
+          <site name="left_toe" pos="0 0 0.4"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m_q1_right" joint="q1_right"/>
+    <motor name="m_q2_right" joint="q2_right"/>
+    <motor name="m_q1_left" joint="q1_left"/>
+    <motor name="m_q2_left" joint="q2_left"/>
+  </actuator>
+</mujoco>

@@ -1,0 +1,3 @@
+[submodule "third_party/TA_GaitDesign"]
+	path = third_party/TA_GaitDesign
+	url = https://github.com/pczhao/TA_GaitDesign.git

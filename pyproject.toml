@@ -1,0 +1,14 @@
+[project]
+name = "catchs"
+version = "0.1.0"
+description = "Python evaluation of Liu et al. 2019 (RABBIT, template-anchor safe gait design), checked against Liu's MATLAB"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "pandas",
+    "mujoco==3.3.7",   # pinned: sim/rabbit_core.py reads d.qM, renamed in later MuJoCo releases
+]
+
+[tool.uv]
+package = false
