@@ -10,6 +10,10 @@ Differences from rabbit_core.Walker.step (the old port):
     the returned state is still the mid-stance state; a segment-3 failure is returned with fell=True (Liu's loop stops)
   - a backward stall after touchdown (dth -> 0 before mid-stance) sets y1 to Liu's deficit on the failure, as the old
     port did for its err 4, so the fitting code (fit01.prep) sees the same representable backward falls
+  - scuff_window (s, default 0 = off; Dec 6 scuff test): a swing-toe re-touch that early after touchdown is let through,
+    so the trailing toe may dip below the ground instead of ending the step; scuff_depth = deepest dip inside the window
+    (m, 0 when nothing was let through); a let-through toe still below the ground when the window ends fails the step
+    (err 8, seg2_scuff_stuck)
 """
 import os, sys, numpy as np, mujoco
 from math import pi, sqrt
@@ -20,9 +24,10 @@ NAN = float('nan')
 
 
 class W2(Walker):
-    def __init__(self, *a, h=5e-4, seg3=True, **k):
+    def __init__(self, *a, h=5e-4, seg3=True, scuff_window=0.0, **k):
         super().__init__('rigid', *a, **k)
         self.h = h; self.seg3 = seg3
+        self.scuff_window = scuff_window; self._seg2 = False; self._scuffed = False; self._dip = 0.0; self._scuff_end = None
 
     # ---- continuous-control dynamics ----
     def _acc_cl(self, q, dq):
@@ -58,6 +63,9 @@ class W2(Walker):
         qL, dqL = self.liu_state()
         th = qL[2] + qL[3] + qL[4]/2; dth = dqL[2] + dqL[3] + dqL[4]/2
         v = np.array([self.toe_z(1 - self.stance), th - pi, th - pi, dth, th - 1.5*pi])
+        if self._seg2 and self.scuff_window > 0:         # scuff test: deepest toe dip inside the window, toe height at its end
+            if self.tseg < self.scuff_window: self._dip = max(self._dip, -v[0])
+            elif self._scuff_end is None: self._scuff_end = v[0]
         if self.tseg < 1e-3: v[:] = NAN
         if self.tseg < 1e-2 or th < pi: v[3] = NAN
         return v
@@ -69,6 +77,8 @@ class W2(Walker):
             if np.isnan(a) or np.isnan(b): continue
             if self.DIR[j] < 0 and a > 0 >= b: hit.append(j)
             if self.DIR[j] > 0 and a < 0 <= b: hit.append(j)
+        if 0 in hit and self._seg2 and self.tseg < self.scuff_window:   # scuff test: let the trailing toe through
+            hit.remove(0); self._scuffed = True
         return hit
 
     def _locate(self, s0, j, va, vb):
@@ -128,6 +138,7 @@ class W2(Walker):
         self.ctl.switch(P, qL)
         self.t = 0.0; self.fz_min, self.mu_req = np.inf, 0.0
         self._stall_watch = False; self._deficit = None; self._dth_prev = 0.0
+        self._scuffed = False; self._dip = 0.0; self._scuff_end = None
         th0 = qL[2] + qL[3] + qL[4]/2
         ths = [th0]; y2 = NAN; err = 0; flag = 0
         # segment 1: mid-stance -> touchdown
@@ -150,14 +161,17 @@ class W2(Walker):
         elif step_len < P[1] - 0.05: flag = 2
         # segment 2: touchdown -> next mid-stance (watch for a backward stall, for Liu's y1 deficit on a fall)
         _, dqL = self.liu_state(); self._dth_prev = dqL[2] + dqL[3] + dqL[4]/2; self._stall_watch = True
+        self._seg2 = True
         ie, th2 = self._segment(tmax); ths += th2
-        self._stall_watch = False
+        self._stall_watch = False; self._seg2 = False
+        if self._scuffed and self._scuff_end is not None and self._scuff_end < 0: return self._fail(8, y2, ths, 'seg2_scuff_stuck')
         if ie is None or ie in (0, 2): return self._fail(8, y2, ths, {None: 'seg2_timeout', 0: 'seg2_swing_retouch', 2: 'seg2_back_through_pi'}[ie])
         if ie == 3: return self._fail(4, y2, ths, 'seg2_stall')
         if ie == 4: return self._fail(5, y2, ths, 'seg2_overrun')
         qL, dqL = self.liu_state()
         y1n = dqL[2] + dqL[3] + dqL[4]/2
-        out = dict(err=flag, y1=y1n, y2=y2, y3=min(ths), y4=max(ths), t=self.t, fz_min=self.fz_min, mu_req=self.mu_req)
+        out = dict(err=flag, y1=y1n, y2=y2, y3=min(ths), y4=max(ths), t=self.t, fz_min=self.fz_min, mu_req=self.mu_req,
+                   scuff_depth=self._dip if self._scuffed else 0.0)
         # segment 3 (MATLAB's check of the next half step on the same gait); state restored to mid-stance
         if self.seg3:
             s_mid = self._save(); st = self.stance; push = self.push; self.push = None   # no push in the check
@@ -169,7 +183,8 @@ class W2(Walker):
 
     def _fail(self, err, y2, ths, why=''):
         y1 = self._deficit if (self._deficit is not None) else NAN
-        return dict(err=err, why=why, y1=y1, backward=self._deficit is not None, y2=y2, y3=min(ths), y4=max(ths), t=self.t, fell=True, fz_min=self.fz_min, mu_req=self.mu_req)
+        return dict(err=err, why=why, y1=y1, backward=self._deficit is not None, y2=y2, y3=min(ths), y4=max(ths), t=self.t, fell=True, fz_min=self.fz_min, mu_req=self.mu_req,
+                    scuff_depth=self._dip if self._scuffed else 0.0)
 
 
 # Validation (scratchpad portfix/, Dec 1, 2026), against Liu's released MATLAB simulator:

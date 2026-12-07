@@ -9,7 +9,7 @@ function conformal_bounds(work, steps_csv, alphas, out_root, stalls)
 % experiments/liu_steps4to6.py --tag confout_aXX (or conf_aXX) --dom.
 % Bounds: B1_upp + t*s1(x), B1_low - t*s1(x), B2_upp + t*s2, B3_low - t*s3, B4_upp + t*s4, s_j = std of the fit split's residuals.
 % Score of a step = the smallest t that covers it, max over the four outputs: one t, one per-step guarantee P(miss) <= alpha.
-%   completed steps (err 0-2): every output.  td_forward: y2.  seg2_swing_retouch: left out (a scuff, reported apart).
+%   completed steps (err 0-2): every output.  td_forward: y2.  seg2_swing_retouch, seg2_scuff_stuck: left out (scuffs, reported apart).
 %   backward failures (stall, back through pi, timeout): 'in' y1(i+1) censored at <= 0 (W2's deficit when it has one), plus y2
 %   if it touched down; 'out' left out.  Any other failure: +Inf.
 %   'in': t is never below the value at which B1's band would invert at a data point. 'out': t may be negative (a band narrower
@@ -27,7 +27,7 @@ b3l = ev(B3_low, xB3_low, X); b4u = ev(B4_upp, xB4_upp, X);
 r = [y1n - yh(1, :); th(T.y2) - yh(2, :); th(T.y3) - yh(3, :); th(T.y4) - yh(4, :)];
 done = ismember(T.err', [0 1 2]); why = T.why';
 back = ~done & (contains(why, 'stall') | contains(why, 'back_through_pi') | contains(why, 'timeout'));
-fwd = why == "td_forward"; scuff = why == "seg2_swing_retouch"; other = ~done & ~back & ~fwd & ~scuff;
+fwd = why == "td_forward"; scuff = why == "seg2_swing_retouch" | why == "seg2_scuff_stuck"; other = ~done & ~back & ~fwd & ~scuff;
 keep = ~scuff & (in | ~back);                                          % steps the calibration and test cover
 fit = T.split' == "fit"; cal = T.split' == "cal" & keep; test = T.split' == "test" & keep;
 s = std(r(:, fit & done), 0, 2)';

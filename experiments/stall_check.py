@@ -1,6 +1,7 @@
 """Plan step R3: the stall check. A polynomial stall score g on (y1, P(i), P(i) - P(i-1)), fitted on the fit split, with a
 threshold tau per alpha calibrated on the cal split by split conformal, so that P(stall and g <= tau) <= alpha per step.
-  stall = a backward failure (stall after mid-stance, back through pi, timeout); swing-foot re-touches (scuffs) are left out
+  stall = a backward failure (stall after mid-stance, back through pi, timeout); scuffs are left out: swing-foot re-touches,
+  and a toe still below the ground when the scuff window ends (seg2_scuff_stuck)
    g = least-squares fit to the 0/1 stall label on all monomials up to DEGREE of x = (y1, p1, p2, dp1, dp2), in Liu's scaled
      coordinates (mpc/polys.py), dp = (P(i) - P(i-1)) / 2 so that it stays in [-1, 1]; high g = stall-prone
 Writes results/stall_g_<tag>.mat: M (1 x K) and p (K x 5) in Liu's online_para form, g(x) = M * prod(x.^p, 2), with the
@@ -44,7 +45,7 @@ if __name__ == '__main__':
     ap.add_argument('--alphas', type=float, nargs='+', default=[0.01, 0.02, 0.05])
     a = ap.parse_args()
     D = pd.read_csv(os.path.join(ROOT, 'results', 'steps_%s.csv' % a.tag))
-    D = D[D.why != 'seg2_swing_retouch']
+    D = D[~D.why.isin(['seg2_swing_retouch', 'seg2_scuff_stuck'])]
     stall = D.why.fillna('').str.contains('stall|back_through_pi|timeout').values
     E = exponents(len(VARS), DEGREE)
     F = np.prod(features(D)[:, None, :] ** E[None, :, :], axis=2)

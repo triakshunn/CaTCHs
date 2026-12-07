@@ -16,8 +16,10 @@ stall check of experiments/stall_check.py (proposed only). max_c = largest const
 the last certified plan (P(i+1), then P(i+2)); fallback = 1 or 2 on those decisions; stop when both are used (proposed only).
 --exact: Liu's ell replaced by the exact first-step check (mpc/liu_mpc.py;
 proposed with a --para set that has B1_low.mat).
-Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--exact] [--retry | --fallback] [--trials A:B] [--procs N]
-Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback]_<solver>.csv, one row per decision."""
+--scuff SEC: W2's scuff test (sim/plant.py scuff_window): a swing-toe re-touch within SEC of touchdown is let through;
+scuff_depth on each decision.
+Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--exact] [--retry | --fallback] [--scuff SEC] [--trials A:B] [--procs N]
+Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback][_scuffMS]_<solver>.csv, one row per decision."""
 import argparse, os, sys, time
 from multiprocessing import Pool
 import numpy as np, pandas as pd, scipy.io as sio
@@ -119,12 +121,13 @@ def start(w, spec):
 
 
 def run_trial(job):
-    method, solver, spec, para, alpha, retry, exact, fallback = job
+    method, solver, spec, para, alpha, retry, exact, fallback, scuff = job
     stall, b1 = None if alpha is None else Stall(alpha), load_b1(para) if exact else None
-    w = walker()
+    w = walker(); w.scuff_window = 0.0                  # warm-up on Liu's event logic, so the starts match the runs without --scuff
     base = dict(method=method, trial=spec['trial'], **{k: spec[k] for k in ('kj', 'v1', 'v2') if k in spec})
     rec = start(w, spec)
     if rec is None: return [dict(base, k=0, err=-10)]
+    w.scuff_window = scuff
     P, rows, plan = tuple(spec['P0']), [], []
     for k in range(1, NSTEP + 1):
         preP = P
@@ -150,7 +153,7 @@ def run_trial(job):
         fell = bool(s.get('fell'))
         rows.append(dict(row, err=s['err'], why=s.get('why', ''), y1n=s['y1'], y2=s['y2'], y3=s['y3'], y4=s['y4'],
                          speed=np.nan if fell else (w.d.qpos[0] - x0) / s['t'],        # Liu's speed_hist: hip x over the step
-                         dt_last=w.tseg if fell else np.nan, t_sim=t_sim))
+                         dt_last=w.tseg if fell else np.nan, t_sim=t_sim, scuff_depth=s['scuff_depth']))
         if fell or s['err'] not in (0, 2): break
     return rows
 
@@ -165,16 +168,17 @@ if __name__ == '__main__':
     ap.add_argument('--exact', action='store_true', help="exact first-step check in place of Liu's ell (proposed only)")
     ap.add_argument('--retry', action='store_true', help='restart failed solves from a feasible grid gait (proposed only)')
     ap.add_argument('--fallback', action='store_true', help='no feasible answer: run the last certified plan, then stop (proposed only)')
+    ap.add_argument('--scuff', type=float, default=0.0, help='let a swing-toe re-touch within SEC of touchdown through (0 = off)')
     ap.add_argument('--trials', default=':', help='slice of the trial list, e.g. 0:20')
     ap.add_argument('--procs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
     if (a.stall is not None or a.retry or a.exact or a.fallback) and a.method != 'proposed': ap.error('--stall, --exact, --retry and --fallback need the proposed method')
     if a.retry and a.fallback: ap.error('--retry or --fallback, not both')
     para = PARA_FILE if a.para is None else os.path.join(ROOT, 'results', 'liu_%s_dom' % a.para, 'online_para.mat')
-    name = '_'.join([a.protocol, a.method] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback + [a.solver])
+    name = '_'.join([a.protocol, a.method] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + [a.solver])
     S = specs(a.protocol, a.method)
     lo, hi = [int(x) if x else None for x in a.trials.split(':')]
-    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback) for s in S[lo:hi]]
+    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback, a.scuff) for s in S[lo:hi]]
     t0 = time.time()
     with Pool(min(a.procs, len(jobs))) as pool: out = pool.map(run_trial, jobs, chunksize=1)
     D = pd.DataFrame([r for rows in out for r in rows]).sort_values(['trial', 'k'])
