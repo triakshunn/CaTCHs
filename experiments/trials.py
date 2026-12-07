@@ -18,8 +18,16 @@ the last certified plan (P(i+1), then P(i+2)); fallback = 1 or 2 on those decisi
 proposed with a --para set that has B1_low.mat).
 --scuff SEC: W2's scuff test (sim/plant.py scuff_window): a swing-toe re-touch within SEC of touchdown is let through;
 scuff_depth on each decision.
-Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--exact] [--retry | --fallback] [--scuff SEC] [--trials A:B] [--procs N]
-Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback][_scuffMS]_<solver>.csv, one row per decision."""
+--push FMAX: pushes as in sim/pushes.py on the decision steps (none in warm-up), F ~ U[-FMAX, FMAX] (--push-mode id) or
++-FMAX with a random sign (fixed), from an RNG of the trial's own seeded (--push-seed, trial), so every method gets the
+same pushes step by step; push_t (s) and push_F (N) on each decision. --stall-tag TAG: the stall check's model
+results/stall_g_<TAG>.mat (default w2).
+Methods rl:NAME (the DR RL policy results/rl/rl_NAME.npz, mpc/rl_policy.py, its mean action) and vf:TAG:TAU (the reach-avoid
+filter results/vf/vf_TAG.npz at threshold TAU, mpc/value_filter.py) pick from the candidate gait grid with no solver
+(--solver unused); when Liu's domain check allows no candidate at y1 they hold the previous gait (opt_status 'held').
+Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--stall-tag TAG] [--exact] [--retry | --fallback] [--scuff SEC] [--push FMAX [--push-mode id|fixed] [--push-seed S]] [--trials A:B] [--procs N]
+Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback][_scuffMS][_pushF | _pushFfixed][_psS]_<solver>.csv,
+one row per decision; for rl and vf, METHOD with ':' as '-' and no solver part."""
 import argparse, os, sys, time
 from multiprocessing import Pool
 import numpy as np, pandas as pd, scipy.io as sio
@@ -27,6 +35,7 @@ import numpy as np, pandas as pd, scipy.io as sio
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'sim'))
 from plant import W2
+import pushes
 from rabbit_core import REPO
 from mpc.liu_mpc import solve, feasible_start, polygon, LB, UB, Stall
 from mpc.polys import load_para, load_b1, scale_P, PARA_FILE
@@ -120,9 +129,33 @@ def start(w, spec):
     return None
 
 
+def policy(method):
+    """rl:NAME or vf:TAG:TAU -> f(y1, d, preP, k) giving solve()'s dict, its P with no plan (NaN); None for naive/proposed."""
+    if method.startswith('rl:'):
+        from mpc import rl_policy as RP
+        prm = RP.load(os.path.join(ROOT, 'results', 'rl', 'rl_%s.npz' % method[3:]))
+        pick = lambda y1, d, preP, k: RP.act(RP.actor_np(prm, RP.obs_vec(y1, preP, d, k - 1)), y1, C, Cs, L)
+    elif method.startswith('vf:'):
+        from mpc import value_filter as VF
+        tag, tau = method[3:].rsplit(':', 1)
+        prm = VF.load(os.path.join(ROOT, 'results', 'vf', 'vf_%s.npz' % tag))
+        pick = lambda y1, d, preP, k: VF.decide(prm, float(tau), y1, preP, d[0], C, Cs, L)[0]
+    else:
+        return None
+    from mpc.rl_policy import candidates
+    C, Cs = candidates(walker().lib); L = load_para()
+    def f(y1, d, preP, k):
+        P = pick(y1, d, preP, k)
+        return dict(P=np.r_[P if P else preP, [np.nan] * 4], status='ok' if P else 'held', cost=np.nan, max_c=np.nan)
+    return f
+
+
 def run_trial(job):
-    method, solver, spec, para, alpha, retry, exact, fallback, scuff = job
-    stall, b1 = None if alpha is None else Stall(alpha), load_b1(para) if exact else None
+    method, solver, spec, para, alpha, retry, exact, fallback, scuff, push, stall_tag = job
+    stall = None if alpha is None else Stall(alpha, os.path.join(ROOT, 'results', 'stall_g_%s.mat' % stall_tag))
+    b1, pol = load_b1(para) if exact else None, policy(method)
+    fmax, mode, pseed = push
+    prng = np.random.default_rng([pseed, spec['trial']])
     w = walker(); w.scuff_window = 0.0                  # warm-up on Liu's event logic, so the starts match the runs without --scuff
     base = dict(method=method, trial=spec['trial'], **{k: spec[k] for k in ('kj', 'v1', 'v2') if k in spec})
     rec = start(w, spec)
@@ -133,7 +166,8 @@ def run_trial(job):
         preP = P
         _, dqL = w.liu_state(); y1 = dqL[2] + dqL[3] + dqL[4] / 2
         d = spec['ref'][k - 1:k + 2]
-        t0 = time.time(); o = solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver, para_file=para, stall=stall, b1=b1)
+        t0 = time.time()
+        o = pol(y1, d, preP, k) if pol else solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver, para_file=para, stall=stall, b1=b1)
         g0 = feasible_start(y1, d, preP, para, stall, b1) if retry and o['status'] == 'infeasible' else None
         if g0 is not None: o = solve(method, y1, d, g0, preP, solver=solver, para_file=para, stall=stall, b1=b1)
         t_opt = time.time() - t0
@@ -148,12 +182,14 @@ def run_trial(job):
             rows.append(dict(row, err=-2)); break
         if not w.lib.valid(*P):
             rows.append(dict(row, err=-1)); break
-        x0 = w.d.qpos[0]
+        x0 = w.d.qpos[0]; w.push = pushes.draw(prng, P, fmax, mode)
         t0 = time.time(); s = w.step(P); t_sim = time.time() - t0
+        pu, w.push = w.push, None
         fell = bool(s.get('fell'))
         rows.append(dict(row, err=s['err'], why=s.get('why', ''), y1n=s['y1'], y2=s['y2'], y3=s['y3'], y4=s['y4'],
                          speed=np.nan if fell else (w.d.qpos[0] - x0) / s['t'],        # Liu's speed_hist: hip x over the step
-                         dt_last=w.tseg if fell else np.nan, t_sim=t_sim, scuff_depth=s['scuff_depth']))
+                         dt_last=w.tseg if fell else np.nan, t_sim=t_sim, scuff_depth=s['scuff_depth'],
+                         push_t=pu[0] if pu else np.nan, push_F=pu[2] if pu else 0.0))
         if fell or s['err'] not in (0, 2): break
     return rows
 
@@ -161,24 +197,35 @@ def run_trial(job):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('protocol', choices=['fig3', 'jump300', 'random300'])
-    ap.add_argument('method', choices=['naive', 'proposed'])
+    ap.add_argument('method', help='naive | proposed | rl:NAME | vf:TAG:TAU')
     ap.add_argument('--solver', default='trust-constr')
     ap.add_argument('--para', default=None, help='reach set results/liu_<TAG>_dom/online_para.mat (default: Liu released)')
     ap.add_argument('--stall', type=float, default=None, help='alpha of the stall check (proposed only)')
+    ap.add_argument('--stall-tag', default='w2', help='stall model results/stall_g_<TAG>.mat')
     ap.add_argument('--exact', action='store_true', help="exact first-step check in place of Liu's ell (proposed only)")
     ap.add_argument('--retry', action='store_true', help='restart failed solves from a feasible grid gait (proposed only)')
     ap.add_argument('--fallback', action='store_true', help='no feasible answer: run the last certified plan, then stop (proposed only)')
     ap.add_argument('--scuff', type=float, default=0.0, help='let a swing-toe re-touch within SEC of touchdown through (0 = off)')
+    ap.add_argument('--push', type=float, default=0.0, help='push size FMAX (N) on a share of the decision steps (0 = off)')
+    ap.add_argument('--push-mode', choices=['id', 'fixed'], default='id', help='F ~ U[-FMAX, FMAX] (id) or +-FMAX (fixed)')
+    ap.add_argument('--push-seed', type=int, default=7, help="seed of the pushes' RNG (with the trial number)")
     ap.add_argument('--trials', default=':', help='slice of the trial list, e.g. 0:20')
     ap.add_argument('--procs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
+    if not (a.method in ('naive', 'proposed') or (a.method.startswith('rl:') and len(a.method) > 3)
+            or (a.method.startswith('vf:') and a.method.count(':') == 2)): ap.error('method: naive, proposed, rl:NAME or vf:TAG:TAU')
     if (a.stall is not None or a.retry or a.exact or a.fallback) and a.method != 'proposed': ap.error('--stall, --exact, --retry and --fallback need the proposed method')
     if a.retry and a.fallback: ap.error('--retry or --fallback, not both')
     para = PARA_FILE if a.para is None else os.path.join(ROOT, 'results', 'liu_%s_dom' % a.para, 'online_para.mat')
-    name = '_'.join([a.protocol, a.method] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + [a.solver])
+    pol = ':' in a.method
+    name = '_'.join([a.protocol, a.method.replace(':', '-')] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else [])
+                    + ([a.stall_tag] if a.stall and a.stall_tag != 'w2' else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback
+                    + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + (['push%g%s' % (a.push, 'fixed' * (a.push_mode == 'fixed'))] if a.push else [])
+                    + (['ps%d' % a.push_seed] if a.push and a.push_seed != 7 else []) + ([] if pol else [a.solver]))
     S = specs(a.protocol, a.method)
     lo, hi = [int(x) if x else None for x in a.trials.split(':')]
-    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback, a.scuff) for s in S[lo:hi]]
+    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback, a.scuff, (a.push, a.push_mode, a.push_seed), a.stall_tag)
+            for s in S[lo:hi]]
     t0 = time.time()
     with Pool(min(a.procs, len(jobs))) as pool: out = pool.map(run_trial, jobs, chunksize=1)
     D = pd.DataFrame([r for rows in out for r in rows]).sort_values(['trial', 'k'])
