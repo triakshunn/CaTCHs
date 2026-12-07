@@ -28,7 +28,7 @@ def unscale_P(Ps): return np.asarray(Ps, float) / 2 * P_SCALE + P_MID
 VARS = {'speed': ('p1', 'p2'), 'yhat1': ('y1', 'p1', 'p2'), 'yhat2': ('y1', 'p1', 'p2'), 'yhat3': ('y1', 'p1', 'p2'),
         'yhat4': ('y1', 'p1', 'p2'), 'B2_upp': ('p2_prev', 'y1', 'p2'), 'B3_low': ('y1', 'p1', 'p2'),
         'B4_upp': ('y1', 'p1', 'p2'), 'ell': ('y1', 'p1', 'p2'), 'ell_y2': ('p2', 'p2_next'), 'ell_y3': ('p1', 'p2'),
-        'ell_y4': ('p1', 'p2'), 'exclude': ('y1', 'p1', 'p2'), 'Pprime': ('p1', 'p2')}
+        'ell_y4': ('p1', 'p2'), 'exclude': ('y1', 'p1', 'p2'), 'Pprime': ('p1', 'p2'), 'B1_low': ('y1', 'p1', 'p2')}
 GRAD_VARS = {'speed': (0, 1), 'B2_upp': (0, 2), 'ell_y2': (0, 1), 'ell_y3': (0, 1), 'ell_y4': (0, 1), 'Pprime': (0, 1)}
 for _n in VARS: GRAD_VARS.setdefault(_n, (1, 2))                                # y1 is never a decision variable
 
@@ -66,3 +66,10 @@ def load_para(path=PARA_FILE):
         else:
             out[name] = Poly(name, entry)
     return out
+
+
+@lru_cache(maxsize=None)
+def load_b1(path=PARA_FILE):
+    """Liu's B1_low beside an online_para.mat (B1_low.mat, from matlab/liu_matlab/export_b1.m), as a Poly."""
+    B = sio.loadmat(os.path.join(os.path.dirname(path), 'B1_low.mat'), squeeze_me=True, struct_as_record=False)['B1']
+    return Poly('B1_low', B)

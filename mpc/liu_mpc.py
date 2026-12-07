@@ -5,11 +5,16 @@ term by term, from the polynomials in online_para.mat (mpc/polys.py). Only the s
 in place of fmincon (interior-point), or fmincon itself (solver='fmincon': Liu's own online_opt_*.m, unmodified, through
 the MATLAB Engine for Python; needs MATLAB, e.g. uv run --with "matlabengine>=26.1,<26.2" ... for R2026a). Liu's callers apply the
 answer unless fmincon reports that no feasible point was found (exitflag -2); for the scipy solvers that is a final
-constraint violation above fmincon's ConstraintTolerance (1e-6)."""
-import io, os, warnings
-import numpy as np
+constraint violation above fmincon's ConstraintTolerance (1e-6).
+Optional stall check (Stall, plan step R5): one more constraint on P(i), g(y1, P(i), (P(i) - P(i-1)) / 2) <= tau, from
+experiments/stall_check.py; with fmincon it runs matlab/liu_matlab/online_opt_stall.m, Liu's optimizer with that row added.
+Optional exact check (b1 = mpc.polys.load_b1, plan step R5b; with fmincon, online_opt_stall.m with B1_low.mat): row 5, Liu's ell (an SOS inner approximation),
+is replaced by the first step's exact lower edge, y1hat + B1_low >= 0 rad/s. One step on any gait in K never takes y1 below
+0 from a speed in [0, 3.6] rad/s in any of our bound sets, so that edge alone certifies the whole horizon."""
+import io, os, time, warnings
+import numpy as np, scipy.io as sio
 from scipy.optimize import minimize, Bounds, NonlinearConstraint
-from .polys import load_para, scale_y1, scale_P, unscale_P, PARA_FILE, REPO
+from .polys import load_para, scale_y1, scale_P, unscale_P, PARA_FILE, REPO, ROOT
 
 N_WEIGHT = 100                                        # weight on the first step's speed error (his scripts pass n = 100)
 LB = np.array([-0.8775, -0.7039] * 3)                 # box on the scaled gaits (both optimizers)
@@ -19,6 +24,8 @@ PT = np.array([[-0.8775, -0.7039], [0.8881, 0.7498], [-0.8775, -0.6538],
 SLOPE_UP = (PT[3, 1] - PT[2, 1]) / (PT[3, 0] - PT[2, 0])                          # upper edge through pt3, pt4
 SLOPE_LO = (PT[5, 1] - PT[4, 1]) / (PT[5, 0] - PT[4, 0])                          # lower edge through pt5, pt6
 FEAS_TOL = 1e-6                                       # fmincon's default ConstraintTolerance
+STALL_FILE = os.path.join(ROOT, 'results', 'stall_g_w2.mat')
+Y1_ZERO = scale_y1(0.0)                               # y1 = 0 rad/s, scaled
 
 
 def polygon(pa, pb):
@@ -38,8 +45,25 @@ def cost(p, d, L, n=N_WEIGHT):
     return f, g
 
 
-def constraints_proposed(p, y1s, prep2s, L):
-    """online_opt_speedtracker.m nlconstr: 15 constraints (c <= 0) and their 15 x 6 Jacobian."""
+class Stall:
+    """The stall check of experiments/stall_check.py at one alpha: g(y1, P(i), (P(i) - P(i-1)) / 2) - tau <= 0, scaled."""
+    def __init__(self, alpha, path=STALL_FILE):
+        S = sio.loadmat(path, squeeze_me=True)
+        self.path, self.M, self.p = path, S['M'], S['p']
+        self.tau = float(S['tau'][np.flatnonzero(np.isclose(S['alphas'], alpha))[0]])
+
+    def at(self, y1s, preps):
+        """g - tau and its gradient w.r.t. P(i), as a function of the scaled P(i), for y1s and the scaled P(i-1) preps."""
+        def f(P):
+            x = np.r_[y1s, P, (P - preps) / 2]
+            d = lambda j: self.p[:, j] * np.prod(x ** np.where(np.arange(5) == j, np.maximum(self.p - 1, 0), self.p), axis=1)
+            return self.M @ np.prod(x ** self.p, axis=1) - self.tau, np.array([self.M @ (d(1) + d(3) / 2), self.M @ (d(2) + d(4) / 2)])
+        return f
+
+
+def constraints_proposed(p, y1s, prep2s, L, stall=None, b1=None):
+    """online_opt_speedtracker.m nlconstr: 15 constraints (c <= 0) and their 15 x 6 Jacobian; with stall (Stall.at), a
+    16th row, the stall check on P(i); with b1 (load_b1), row 5 is the exact first-step check in place of ell."""
     c, J = np.zeros(15), np.zeros((15, 6))
     p1, p2, p3, p4, p5, p6 = p
     c[0:2], J[0:2, 0:2] = polygon(p1, p2)                                          # P(i) in the gait domain
@@ -47,6 +71,9 @@ def constraints_proposed(p, y1s, prep2s, L):
     c[3], J[3, 4:6] = -L['Pprime'](p5, p6), -L['Pprime'].grad(p5, p6)
     c[4], J[4, 0:2] = -1 + L['exclude'](y1s, p1, p2), L['exclude'].grad(y1s, p1, p2)
     c[5], J[5, 0:2] = -L['ell'](y1s, p1, p2) * 100, -L['ell'].grad(y1s, p1, p2) * 100          # y1 >= 0 for N steps
+    if b1 is not None:                                                              # exact: y1(i+1) >= 0 rad/s
+        c[5] = Y1_ZERO - L['yhat1'](y1s, p1, p2) - b1(y1s, p1, p2)
+        J[5, 0:2] = -L['yhat1'].grad(y1s, p1, p2) - b1.grad(y1s, p1, p2)
     gB2 = L['B2_upp'].grad(prep2s, y1s, p2)                                         # rows: d/dp2(i-1), d/dp2(i)
     c[6] = L['yhat2'](y1s, p1, p2) + L['B2_upp'](prep2s, y1s, p2) - 0                # y2 <= pi
     J[6, 0:2] = L['yhat2'].grad(y1s, p1, p2); J[6, 1] += gB2[1]
@@ -60,7 +87,25 @@ def constraints_proposed(p, y1s, prep2s, L):
     c[12], J[12, 4:6] = -L['ell_y3'](p5, p6), -L['ell_y3'].grad(p5, p6)
     c[13], J[13, 2:4] = -L['ell_y4'](p3, p4), -L['ell_y4'].grad(p3, p4)
     c[14], J[14, 4:6] = -L['ell_y4'](p5, p6), -L['ell_y4'].grad(p5, p6)
+    if stall is not None:
+        s, gs = stall(p[:2])
+        c, J = np.r_[c, s], np.r_[J, [np.r_[gs, 0, 0, 0, 0]]]
     return c, J
+
+
+_a, _b = np.meshgrid(np.linspace(LB[0], UB[0], 60), np.linspace(LB[1], UB[1], 40))
+GRID = [g for g in np.c_[_a.ravel(), _b.ravel()] if max(polygon(*g)[0]) <= 0]      # scaled P(i) inside the gait domain
+
+
+def feasible_start(y1, desired, preP, para_file=PARA_FILE, stall=None, b1=None):
+    """Restart point for a 'proposed' solve that found no feasible answer from Liu's guess: the GRID gait (unscaled) that
+    passes the current step's constraints (rows 0-1 and 4-8, and the stall row) with model speed nearest desired[0];
+    None if no GRID gait passes."""
+    L, y1s, preps = load_para(para_file), scale_y1(y1), scale_P(preP)
+    st = None if stall is None else stall.at(y1s, preps)
+    rows = [0, 1, 4, 5, 6, 7, 8] + [15] * (st is not None)
+    ok = [g for g in GRID if np.all(constraints_proposed(np.r_[g, 0.6, 0.3, 0.6, 0.3], y1s, preps[1], L, st, b1)[0][rows] <= 0)]
+    return None if not ok else unscale_P(min(ok, key=lambda g: abs(L['speed'](*g) - desired[0])))
 
 
 def constraints_naive(p, y1s, L):
@@ -82,8 +127,14 @@ def matlab_engine(para_file=PARA_FILE):
     global _eng, _eng_para
     if _eng is None:
         import matlab.engine
-        _eng = matlab.engine.start_matlab()
+        for attempt in range(10):           # online licensing turns away some of many sessions starting at once: retry, spread out
+            try:
+                _eng = matlab.engine.start_matlab(os.environ.get('MATLAB_ENGINE_OPTS', '-nodesktop')); break   # server: online licensing
+            except matlab.engine.EngineError:
+                if attempt == 9: raise
+                time.sleep(5 + os.getpid() % 30)
         _eng.addpath(os.path.join(REPO, 'Step6.MPC'), os.path.join(REPO, 'Step3.Dynamics_Bounds'), nargout=0)
+        _eng.addpath(os.path.join(ROOT, 'matlab', 'liu_matlab'), '-end', nargout=0)         # online_opt_stall.m
         _eng.warning('off', 'all', nargout=0)                     # msspoly objects in online_para.mat load as plain data
     if para_file != _eng_para:
         if _eng_para not in (None, PARA_FILE): _eng.rmpath(os.path.dirname(_eng_para), nargout=0)
@@ -92,12 +143,17 @@ def matlab_engine(para_file=PARA_FILE):
     return _eng
 
 
-def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE):
-    """Liu's own optimizer call, exactly as his run_Example_*.m scripts make it; status parsed from fmincon's message."""
+def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE, stall=None, b1=None):
+    """Liu's own optimizer call, exactly as his run_Example_*.m scripts make it (online_opt_stall.m with a stall check or
+    the exact check, b1 = load_b1(para_file)); status parsed from fmincon's message."""
     import matlab
     eng, msg = matlab_engine(para_file), io.StringIO()
     d = matlab.double([[float(x)] for x in desired])               # ref(k:k+2), a column
-    if method == 'proposed':
+    if method == 'proposed' and (stall is not None or b1 is not None):
+        P, _ = eng.online_opt_stall(float(y1), d, 100.0, matlab.double([list(map(float, preP))]),
+                                    matlab.double([list(map(float, guess))]), stall.path if stall else '', stall.tau if stall else 0.0,
+                                    os.path.join(os.path.dirname(para_file), 'B1_low.mat') if b1 else '', nargout=2, stdout=msg, stderr=msg)
+    elif method == 'proposed':
         P, _ = eng.online_opt_speedtracker(float(y1), d, 100.0, matlab.double([list(map(float, preP))]),
                                            matlab.double([list(map(float, guess))]), nargout=2, stdout=msg, stderr=msg)
     else:
@@ -108,9 +164,10 @@ def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE):
     return P, 'stopped' if 'stopped prematurely' in msg.getvalue() else 'ok'
 
 
-def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_file=PARA_FILE, maxiter=10000):
+def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_file=PARA_FILE, maxiter=10000, stall=None, b1=None):
     """One MPC decision. y1 = theta-dot at this mid-stance; desired = 3 desired speeds (ref(k:k+2));
-    guess = Liu's fmincon starting guess for P(i), unscaled; preP = gait applied at the previous decision (proposed only).
+    guess = Liu's fmincon starting guess for P(i), unscaled; preP = gait applied at the previous decision (proposed only);
+    stall = a Stall to add the stall check; b1 = load_b1(para_file) for the exact check (both proposed only).
     Returns dict: P (6, unscaled [P(i), P(i+1), P(i+2)]) or None; status: 'ok', 'stopped' (solver stopped early but
     feasible: applied, as fmincon's exitflag 0), 'infeasible' (no answer, as exitflag -2) or 'y1<0'; cost; max_c (largest
     constraint value); nit (solver iterations)."""
@@ -118,16 +175,17 @@ def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_fil
     if y1 < 0:                                         # both of Liu's optimizers refuse a negative y1
         return dict(P=None, status='y1<0', cost=np.nan, max_c=np.nan, nit=0)
     y1s = scale_y1(y1)
+    st = None if stall is None else stall.at(y1s, scale_P(preP))
     if solver == 'fmincon':
-        P, status = solve_fmincon(method, y1, desired, guess, preP, para_file)
+        P, status = solve_fmincon(method, y1, desired, guess, preP, para_file, stall, b1)
         if P is None: return dict(P=None, status=status, cost=np.nan, max_c=np.nan, nit=np.nan)
         p = scale_P(P.reshape(3, 2)).ravel()
-        c = constraints_proposed(p, y1s, scale_P(preP)[1], L)[0] if method == 'proposed' else constraints_naive(p, y1s, L)[0]
+        c = constraints_proposed(p, y1s, scale_P(preP)[1], L, st, b1)[0] if method == 'proposed' else constraints_naive(p, y1s, L)[0]
         return dict(P=P, status=status, cost=cost(p, desired, L)[0], max_c=float(np.max(c)), nit=np.nan)
     if method == 'proposed':
         x0 = np.r_[scale_P(guess), 0.6, 0.3, 0.6, 0.3]
         prep2s = scale_P(preP)[1]
-        con = lambda p: constraints_proposed(p, y1s, prep2s, L)
+        con = lambda p: constraints_proposed(p, y1s, prep2s, L, st, b1)
     elif method == 'naive':
         x0 = np.r_[scale_P(guess), 0, 0, 0, 0]
         con = lambda p: constraints_naive(p, y1s, L)

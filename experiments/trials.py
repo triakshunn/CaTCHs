@@ -9,8 +9,15 @@ Protocols (each a fixed trial list; every method runs the same trials):
              fmincon guess on the line through Liu's two guesses.
 Each decision: y1 at the mid-stance -> Liu's optimizer (mpc/liu_mpc.py) -> P(i) applied for one W2 step. The trial stops
 when the solver finds no feasible solution (err -2), P(i) is outside the gait library (-1), or err is not 0 or 2; -10 = warm-up failed.
-Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--trials A:B] [--procs N]
-Writes results/<protocol>_<method>_<solver>.csv, one row per decision."""
+--para TAG uses the reach set results/liu_<TAG>_dom/online_para.mat instead of Liu's released one; --stall ALPHA adds the
+stall check of experiments/stall_check.py (proposed only). max_c = largest constraint value of the applied answer.
+--retry: when a solve finds no feasible answer from Liu's guess, solve once more from mpc/liu_mpc.py feasible_start
+(proposed only); retried = 1 on those decisions. --fallback: when a solve finds no feasible answer, apply the next step of
+the last certified plan (P(i+1), then P(i+2)); fallback = 1 or 2 on those decisions; stop when both are used (proposed only).
+--exact: Liu's ell replaced by the exact first-step check (mpc/liu_mpc.py;
+proposed with a --para set that has B1_low.mat).
+Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--exact] [--retry | --fallback] [--trials A:B] [--procs N]
+Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback]_<solver>.csv, one row per decision."""
 import argparse, os, sys, time
 from multiprocessing import Pool
 import numpy as np, pandas as pd, scipy.io as sio
@@ -19,8 +26,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'sim'))
 from plant import W2
 from rabbit_core import REPO
-from mpc.liu_mpc import solve, polygon, LB, UB
-from mpc.polys import load_para, scale_P
+from mpc.liu_mpc import solve, feasible_start, polygon, LB, UB, Stall
+from mpc.polys import load_para, load_b1, scale_P, PARA_FILE
 
 NSTEP = 15                                               # decisions per trial (Liu's examples)
 LIU_Q0 = [0, 0.693374218246076, 0.323279209010822, 2.36287849262207, 1.03743346468823, 2.79486680505606, 1.07713719714608]
@@ -112,23 +119,30 @@ def start(w, spec):
 
 
 def run_trial(job):
-    method, solver, spec = job
+    method, solver, spec, para, alpha, retry, exact, fallback = job
+    stall, b1 = None if alpha is None else Stall(alpha), load_b1(para) if exact else None
     w = walker()
     base = dict(method=method, trial=spec['trial'], **{k: spec[k] for k in ('kj', 'v1', 'v2') if k in spec})
     rec = start(w, spec)
     if rec is None: return [dict(base, k=0, err=-10)]
-    P, rows = tuple(spec['P0']), []
+    P, rows, plan = tuple(spec['P0']), [], []
     for k in range(1, NSTEP + 1):
         preP = P
         _, dqL = w.liu_state(); y1 = dqL[2] + dqL[3] + dqL[4] / 2
         d = spec['ref'][k - 1:k + 2]
-        t0 = time.time(); o = solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver); t_opt = time.time() - t0
+        t0 = time.time(); o = solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver, para_file=para, stall=stall, b1=b1)
+        g0 = feasible_start(y1, d, preP, para, stall, b1) if retry and o['status'] == 'infeasible' else None
+        if g0 is not None: o = solve(method, y1, d, g0, preP, solver=solver, para_file=para, stall=stall, b1=b1)
+        t_opt = time.time() - t0
         row = dict(base, start_record=rec, k=k, v_des=d[0], y1=y1, p1m=preP[0], p2m=preP[1], opt_status=o['status'],
-                   cost=o['cost'], t_opt=t_opt)
-        if o['P'] is None:
+                   cost=o['cost'], max_c=o['max_c'], retried=int(g0 is not None), fallback=0, t_opt=t_opt)
+        if o['P'] is not None:
+            row.update(zip(('p1', 'p2', 'p1n', 'p2n', 'p1nn', 'p2nn'), o['P']))
+            P = (float(o['P'][0]), float(o['P'][1])); plan = [(float(o['P'][2]), float(o['P'][3])), (float(o['P'][4]), float(o['P'][5]))]
+        elif fallback and plan:
+            row.update(fallback=3 - len(plan)); P = plan.pop(0); row.update(p1=P[0], p2=P[1])
+        else:
             rows.append(dict(row, err=-2)); break
-        row.update(zip(('p1', 'p2', 'p1n', 'p2n', 'p1nn', 'p2nn'), o['P']))
-        P = (float(o['P'][0]), float(o['P'][1]))
         if not w.lib.valid(*P):
             rows.append(dict(row, err=-1)); break
         x0 = w.d.qpos[0]
@@ -146,21 +160,30 @@ if __name__ == '__main__':
     ap.add_argument('protocol', choices=['fig3', 'jump300', 'random300'])
     ap.add_argument('method', choices=['naive', 'proposed'])
     ap.add_argument('--solver', default='trust-constr')
+    ap.add_argument('--para', default=None, help='reach set results/liu_<TAG>_dom/online_para.mat (default: Liu released)')
+    ap.add_argument('--stall', type=float, default=None, help='alpha of the stall check (proposed only)')
+    ap.add_argument('--exact', action='store_true', help="exact first-step check in place of Liu's ell (proposed only)")
+    ap.add_argument('--retry', action='store_true', help='restart failed solves from a feasible grid gait (proposed only)')
+    ap.add_argument('--fallback', action='store_true', help='no feasible answer: run the last certified plan, then stop (proposed only)')
     ap.add_argument('--trials', default=':', help='slice of the trial list, e.g. 0:20')
     ap.add_argument('--procs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
     a = ap.parse_args()
+    if (a.stall is not None or a.retry or a.exact or a.fallback) and a.method != 'proposed': ap.error('--stall, --exact, --retry and --fallback need the proposed method')
+    if a.retry and a.fallback: ap.error('--retry or --fallback, not both')
+    para = PARA_FILE if a.para is None else os.path.join(ROOT, 'results', 'liu_%s_dom' % a.para, 'online_para.mat')
+    name = '_'.join([a.protocol, a.method] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback + [a.solver])
     S = specs(a.protocol, a.method)
     lo, hi = [int(x) if x else None for x in a.trials.split(':')]
-    jobs = [(a.method, a.solver, s) for s in S[lo:hi]]
+    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback) for s in S[lo:hi]]
     t0 = time.time()
     with Pool(min(a.procs, len(jobs))) as pool: out = pool.map(run_trial, jobs, chunksize=1)
     D = pd.DataFrame([r for rows in out for r in rows]).sort_values(['trial', 'k'])
     os.makedirs(os.path.join(ROOT, 'results'), exist_ok=True)
-    path = os.path.join(ROOT, 'results', '%s_%s_%s.csv' % (a.protocol, a.method, a.solver))
+    path = os.path.join(ROOT, 'results', name + '.csv')
     D.to_csv(path, index=False)
     last = D.groupby('trial').tail(1)
     fell = last.err.between(3, 8)
-    print('%s %s (%s): %d trials in %.0f s | completed %d | fell %d | step too long %d | no feasible solution %d | warm-up failed %d'
-          % (a.protocol, a.method, a.solver, len(last), time.time() - t0, ((last.k == NSTEP) & last.err.isin([0, 2])).sum(),
+    print('%s: %d trials in %.0f s | completed %d | fell %d | step too long %d | no feasible solution %d | warm-up failed %d'
+          % (name, len(last), time.time() - t0, ((last.k == NSTEP) & last.err.isin([0, 2])).sum(),
              fell.sum(), (last.err == 1).sum(), (last.err == -2).sum(), (last.err == -10).sum()))
     print('wrote', path)
