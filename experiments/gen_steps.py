@@ -13,7 +13,9 @@ Writes results/
                           phi for err 0-3, y3 and y4 for err 0; his safe_dth and safe_err (unused by Step 3) left out
 --scuff SEC: W2's scuff window (sim/plant.py scuff_window): a swing-toe re-touch within SEC of touchdown is let through;
 scuff_depth (m) on each step.
-Usage:  uv run python experiments/gen_steps.py [--runs 4500] [--seed 0] [--tag w2] [--scuff SEC] [--procs N]"""
+--push FMAX: pushes as in sim/pushes.py (mode 'id', F ~ U[-FMAX, FMAX]), from their own RNG stream so the gait
+sequence is the same as without pushes; push_t (s) and push_F (N) on each step, NaN and 0 when not pushed.
+Usage:  uv run python experiments/gen_steps.py [--runs 4500] [--seed 0] [--tag w2] [--scuff SEC] [--push FMAX] [--procs N]"""
 import argparse, os, sys, time
 from multiprocessing import Pool
 import numpy as np, pandas as pd, scipy.io as sio
@@ -21,6 +23,7 @@ import numpy as np, pandas as pd, scipy.io as sio
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'sim'))
 from plant import W2
+import pushes
 
 NSWITCH = 5                                          # gait switches per run
 C_RANGE = (0.14, 1.06)                               # start velocity scale
@@ -43,8 +46,9 @@ def gait(w, rng):
 
 
 def run_one(job):
-   seed, run, scuff = job
+   seed, run, scuff, fmax = job
    w, rng = walker(), np.random.default_rng([seed, run])
+   prng = np.random.default_rng([seed, run, 1])
    w.scuff_window = scuff
    Pm = gait(w, rng)
    w.reset_gait(Pm); qL, dqL = w.liu_state()
@@ -52,13 +56,16 @@ def run_one(job):
    rows = []
    for k in range(NSWITCH):
        qL, dqL = w.liu_state(); P = gait(w, rng)
+       w.push = pushes.draw(prng, P, fmax)
        try:
            o = w.step(P)
        except Exception:
            o = dict(err=-9, why='exception')
+       pu, w.push = w.push, None
        rows.append(dict(run=run, k=k, p1m=Pm[0], p2m=Pm[1], p1=P[0], p2=P[1], y1=dqL[2] + dqL[3] + dqL[4]/2,
                         err=o['err'], why=o.get('why', ''), y1n=o.get('y1', np.nan), y2=o.get('y2', np.nan),
-                        y3=o.get('y3', np.nan), y4=o.get('y4', np.nan), **{'x%d' % i: v for i, v in enumerate(np.r_[qL, dqL])}, scuff_depth=o.get('scuff_depth', 0.0)))
+                        y3=o.get('y3', np.nan), y4=o.get('y4', np.nan), **{'x%d' % i: v for i, v in enumerate(np.r_[qL, dqL])}, scuff_depth=o.get('scuff_depth', 0.0),
+                        push_t=pu[0] if pu else np.nan, push_F=pu[2] if pu else 0.0))
        if o['err'] != 0: break
        Pm = P
    return rows
@@ -82,11 +89,12 @@ if __name__ == '__main__':
    ap.add_argument('--seed', type=int, default=0)
    ap.add_argument('--tag', default='w2')
    ap.add_argument('--scuff', type=float, default=0.0, help='let a swing-toe re-touch within SEC of touchdown through (0 = off)')
+   ap.add_argument('--push', type=float, default=0.0, help='push size FMAX (N), F ~ U[-FMAX, FMAX] on a share of steps (0 = off)')
    ap.add_argument('--procs', type=int, default=max(1, (os.cpu_count() or 2) - 1))
    a = ap.parse_args()
    out = os.path.join(ROOT, 'results'); os.makedirs(out, exist_ok=True)
    t0 = time.time()
-   with Pool(a.procs) as pool: rows = pool.map(run_one, [(a.seed, r, a.scuff) for r in range(a.runs)], chunksize=4)
+   with Pool(a.procs) as pool: rows = pool.map(run_one, [(a.seed, r, a.scuff, a.push) for r in range(a.runs)], chunksize=4)
    D = pd.DataFrame([r for rs in rows for r in rs])
    order = np.random.default_rng(a.seed).permutation(a.runs)
    split = np.empty(a.runs, object)
