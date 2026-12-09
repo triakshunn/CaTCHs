@@ -23,8 +23,10 @@ scuff_depth on each decision.
 same pushes step by step; push_t (s) and push_F (N) on each decision. --stall-tag TAG: the stall check's model
 results/stall_g_<TAG>.mat (default w2).
 Methods rl:NAME (the DR RL policy results/rl/rl_NAME.npz, mpc/rl_policy.py, its mean action) and vf:TAG:TAU (the reach-avoid
-filter results/vf/vf_TAG.npz at threshold TAU, mpc/value_filter.py) pick from the candidate gait grid with no solver
+filter results/vf/vf_TAG.npz at threshold TAU, mpc/value_filter.py; TAU = aPCT: the tau that experiments/vf_train.py
+--fit-only calibrated at alpha = PCT%) pick from the candidate gait grid with no solver
 (--solver unused); when Liu's domain check allows no candidate at y1 they hold the previous gait (opt_status 'held').
+Alphas below 1% or not whole percents name the stall tag with p for the point (0.005 -> g0p5).
 Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--stall-tag TAG] [--exact] [--retry | --fallback] [--scuff SEC] [--push FMAX [--push-mode id|fixed] [--push-seed S]] [--trials A:B] [--procs N]
 Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback][_scuffMS][_pushF | _pushFfixed][_psS]_<solver>.csv,
 one row per decision; for rl and vf, METHOD with ':' as '-' and no solver part."""
@@ -139,6 +141,7 @@ def policy(method):
         from mpc import value_filter as VF
         tag, tau = method[3:].rsplit(':', 1)
         prm = VF.load(os.path.join(ROOT, 'results', 'vf', 'vf_%s.npz' % tag))
+        if tau.startswith('a'): tau = prm['tau'][np.flatnonzero(np.isclose(prm['alphas'], float(tau[1:]) / 100))[0]]
         pick = lambda y1, d, preP, k: VF.decide(prm, float(tau), y1, preP, d[0], C, Cs, L)[0]
     else:
         return None
@@ -218,7 +221,8 @@ if __name__ == '__main__':
     if a.retry and a.fallback: ap.error('--retry or --fallback, not both')
     para = PARA_FILE if a.para is None else os.path.join(ROOT, 'results', 'liu_%s_dom' % a.para, 'online_para.mat')
     pol = ':' in a.method
-    name = '_'.join([a.protocol, a.method.replace(':', '-')] + ([a.para] if a.para else []) + (['g%02d' % round(100 * a.stall)] if a.stall else [])
+    pct = lambda x: '%02d' % round(100 * x) if abs(100 * x - round(100 * x)) < 1e-9 else ('%g' % (100 * x)).replace('.', 'p')
+    name = '_'.join([a.protocol, a.method.replace(':', '-')] + ([a.para] if a.para else []) + (['g' + pct(a.stall)] if a.stall else [])
                     + ([a.stall_tag] if a.stall and a.stall_tag != 'w2' else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback
                     + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + (['push%g%s' % (a.push, 'fixed' * (a.push_mode == 'fixed'))] if a.push else [])
                     + (['ps%d' % a.push_seed] if a.push and a.push_seed != 7 else []) + ([] if pol else [a.solver]))

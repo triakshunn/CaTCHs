@@ -54,10 +54,12 @@ prefix = 'liu_confout_a'; if in, prefix = 'liu_conf_a'; end
 for al = alphas
    k = ceil((n + 1)*(1 - al)); t = inf; if k <= n, t = max(Sc(k), tmin); end
    ok = pass(t);
-   fprintf('alpha %.2f: t %+.3f | test miss %.2f%% | 1-step pass %.1f%% of cal | of passing test steps, %.1f%% fail | B1 band inverted at %.1f%% of test steps\n', ...
+   fprintf('alpha %.3f: t %+.3f | test miss %.2f%% | 1-step pass %.1f%% of cal | of passing test steps, %.1f%% fail | B1 band inverted at %.1f%% of test steps\n', ...
            al, t, 100*mean(S(test) > t), 100*mean(ok & cal)/mean(cal), 100*mean(~done(ok & test)), 100*mean(b1u(test) - b1l(test) + 2*t*s1x(test) < 0));
    if isinf(t), continue; end
-   out = fullfile(out_root, sprintf('%s%02d', prefix, round(100*al))); mkdir(out);
+   pc = 100*al; tag = sprintf('%02d', round(pc));                 % 0.005 -> 0p5 (round would give 01, the 1% set's name)
+   if abs(pc - round(pc)) > 1e-9, tag = strrep(sprintf('%g', pc), '.', 'p'); end
+   out = fullfile(out_root, [prefix tag]); mkdir(out);
    Bk = {B1_upp, B1_low, B2_upp, B3_low, B4_upp};
    if in
       Qm = @(x) [1; x; x(1)^2; x(1)*x(2); x(1)*x(3); x(2)^2; x(2)*x(3); x(3)^2];

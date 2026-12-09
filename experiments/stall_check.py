@@ -56,7 +56,7 @@ if __name__ == '__main__':
     print('%d monomials of degree <= %d in %s; base stall rate on test %.1f%%' % (len(E), DEGREE, ', '.join(VARS), 100 * stall[test].mean()))
     for al, t in zip(a.alphas, tau):
         acc = test & (g <= t)
-        print('alpha %.2f: tau %+.3f | test: accepted %5.1f%%, stall among accepted %4.1f%%, miss (stall and accepted) %.2f%%'
+        print('alpha %.3f: tau %+.3f | test: accepted %5.1f%%, stall among accepted %4.1f%%, miss (stall and accepted) %.2f%%'
               % (al, t, 100 * acc.sum() / test.sum(), 100 * stall[acc].mean(), 100 * (acc & stall).sum() / test.sum()))
     sio.savemat(os.path.join(ROOT, 'results', 'stall_g_%s.mat' % a.tag),
                 {'M': M[None, :], 'p': E.astype(float), 'vars': np.array(VARS, dtype=object), 'alphas': np.array(a.alphas), 'tau': np.array(tau), 'degree': DEGREE})
