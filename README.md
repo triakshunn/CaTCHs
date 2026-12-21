@@ -24,7 +24,7 @@ than setting it.
 <img src="docs/media/comparison.gif" alt="Ours, DR RL and Reach-avoid on the same command and pushes" width="900">
 
 *Three controllers that see the same command and pushes. Our method slows toward the command and recovers from the
-−134 N push at step 10. Reach-avoid keeps a long step; its hip velocity decays and the robot stalls before touchdown at
+−134 N push at step 10. Reach-avoid keeps a long step; its hip velocity slows down and the robot stalls before touchdown at
 step 11. RL slows down while the command is still high.*
 
 ## Requirements
