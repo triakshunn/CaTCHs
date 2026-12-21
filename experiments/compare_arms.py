@@ -1,5 +1,5 @@
 """CaTCh push comparison: ours vs DR RL vs the reach-avoid filter on random300, over the push conditions of
-experiments/sweep_push.sh (results/<file>.csv from experiments/trials.py; missing runs are skipped).
+the README (ECE 563 report) (results/<file>.csv from experiments/trials.py; missing runs are skipped).
 Per arm and condition, over trials whose warm-up succeeded:
   failures   trials ending in a fall (err 3-8): real falls (forward, backward, other) + toe stuck (seg2_scuff_stuck, a scuff the
              30 ms window could not clear); Wilson 95% interval; Clopper-Pearson one-sided 95% upper bound (the binomial
@@ -29,7 +29,7 @@ ARMS = [('Ours (10% + threshold 1%)', 'random300_proposed_push150_confout_a10_g0
 CONDS = [('0 N', ''), ('ID', '_push150'), ('150 N', '_push150fixed'), ('200 N', '_push200fixed'), ('250 N', '_push250fixed'),
          ('300 N', '_push300fixed')]
 STATED = {'Ours (10% + threshold 1%)': 0.11}
-OURS = 'random300_proposed_push150_confout_a{b}_g{s}_push150_exact_fallback_plandom_scuff30{{c}}_fmincon'
+OURS = 'random300_proposed_push150_confout_a{b}_g{s}_push150_exact_reach3ys_fallback_plandom_strict_scuff30{{c}}_fmincon'
 CURVES = [('Ours, threshold 0.5%', [('%g%%' % (b + 0.5), OURS.format(b=t, s='0p5'), (b + 0.5) / 100)
                                     for b, t in ((2, '02'), (4, '04'), (9, '09'), (19, '19'))]),
           ('Ours, threshold 1%', [('%g%%' % (b + 1), OURS.format(b=t, s='01'), (b + 1) / 100)
