@@ -1,6 +1,6 @@
 # CaTCHS: Calibrated Template Certificates for Hybrid Systems
 
-Abhirup Banerjee, Akshunn Trivedi, Ryan Tsai. ECE 563 (Hybrid Systems), University of Michigan, Fall 2026.
+Abhirup Banerjee, Akshunn Trivedi, Ryan Tsai. ECE 563: Hybrid Control Systems, University of Michigan, Fall 2026.
 
 ## Introduction
 
@@ -85,8 +85,5 @@ uv run python experiments/trials.py random300 vf:push150fit:a10 --push 150 --scu
 Other settings:
 
 - Pushes: leave out `--push` for none, `--push 150` for the training range, `--push 300 --push-mode fixed` for ±300 N.
-- Stated level: bands at 0.02, 0.04, 0.09 or 0.19 (`a02`, `a04`, `a09`, `a19`), stall check at 0.01 (0.005 with `a02`).
-- Without pushes: tag `w2` and no `--push`, bands at 0.10 moved to `results/liu_confout_a10`, then
-  `--para confout_a10 --stall-tag w2`.
 - Liu et al.'s MPC: `proposed --fallback` (no `--para`); the naive MPC: `naive`.
 - `uv run python experiments/compare_arms.py` summarizes failures, per-step failure rate and speed error.
