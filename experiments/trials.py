@@ -14,8 +14,16 @@ stall check of experiments/stall_check.py (proposed only). max_c = largest const
 --retry: when a solve finds no feasible answer from Liu's guess, solve once more from mpc/liu_mpc.py feasible_start
 (proposed only); retried = 1 on those decisions. --fallback: when a solve finds no feasible answer, apply the next step of
 the last certified plan (P(i+1), then P(i+2)); fallback = 1 or 2 on those decisions; stop when both are used (proposed only).
+--strict: an fmincon answer that stopped early and breaks a constraint counts as no answer (Liu's loop applies it), so
+--fallback (or a stop) follows; such rows have opt_status 'infeasible' with max_c filled in.
 --exact: Liu's ell replaced by the exact first-step check (mpc/liu_mpc.py;
-proposed with a --para set that has B1_low.mat).
+proposed with a --para set that has B1_low.mat). --plan-domain: the plan gaits P(i+1), P(i+2) range over the gait domain,
+as Liu's (OL), instead of his code's disc P', with ell_y1 >= 0 on each (proposed with a --para set that has
+ell_y1_online.mat, matlab/liu_matlab/gen_ell_y1.m).
+--reach3 full|lower (with --exact; Dec 17): adds the exact 3-step reach rows of mpc/liu_mpc.py Reach3 (step 1 on P(i) at the
+measured y1, steps 2-3 on the worst gait in Liu's disc K, no SOS); full: y1 in [0, 3.63] rad/s on all 3 steps, lower:
+y1 >= 0 only; both: B1's edges swapped where they cross (a --para set with B1_upp.mat and reach3_K.mat, experiments/reach_table.py).
+--reach3 ystar (Dec 18): the same check as full, reduced offline to the next step's y1 in [0, y*] (Reach3.ystar): smooth rows.
 --scuff SEC: W2's scuff test (sim/plant.py scuff_window): a swing-toe re-touch within SEC of touchdown is let through;
 scuff_depth on each decision.
 --push FMAX: pushes as in sim/pushes.py on the decision steps (none in warm-up), F ~ U[-FMAX, FMAX] (--push-mode id) or
@@ -27,8 +35,8 @@ filter results/vf/vf_TAG.npz at threshold TAU, mpc/value_filter.py; TAU = aPCT: 
 --fit-only calibrated at alpha = PCT%) pick from the candidate gait grid with no solver
 (--solver unused); when Liu's domain check allows no candidate at y1 they hold the previous gait (opt_status 'held').
 Alphas below 1% or not whole percents name the stall tag with p for the point (0.005 -> g0p5).
-Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--stall-tag TAG] [--exact] [--retry | --fallback] [--scuff SEC] [--push FMAX [--push-mode id|fixed] [--push-seed S]] [--trials A:B] [--procs N]
-Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_retry][_fallback][_scuffMS][_pushF | _pushFfixed][_psS]_<solver>.csv,
+Usage:  uv run python experiments/trials.py PROTOCOL METHOD [--solver trust-constr] [--para TAG] [--stall ALPHA] [--stall-tag TAG] [--exact [--reach3 full|lower|ystar]] [--retry | --fallback] [--plan-domain] [--scuff SEC] [--push FMAX [--push-mode id|fixed] [--push-seed S]] [--trials A:B] [--procs N]
+Writes results/<protocol>_<method>[_<TAG>][_gXX][_exact][_reach3 | _reach3low | _reach3ys][_retry][_fallback][_plandom][_scuffMS][_pushF | _pushFfixed][_psS]_<solver>.csv,
 one row per decision; for rl and vf, METHOD with ':' as '-' and no solver part."""
 import argparse, os, sys, time
 from multiprocessing import Pool
@@ -39,8 +47,8 @@ sys.path.insert(0, ROOT); sys.path.insert(0, os.path.join(ROOT, 'sim'))
 from plant import W2
 import pushes
 from rabbit_core import REPO
-from mpc.liu_mpc import solve, feasible_start, polygon, LB, UB, Stall
-from mpc.polys import load_para, load_b1, scale_P, PARA_FILE
+from mpc.liu_mpc import solve, feasible_start, polygon, LB, UB, Stall, Reach3
+from mpc.polys import load_para, load_b1, load_ell_y1, scale_P, PARA_FILE
 
 NSTEP = 15                                               # decisions per trial (Liu's examples)
 LIU_Q0 = [0, 0.693374218246076, 0.323279209010822, 2.36287849262207, 1.03743346468823, 2.79486680505606, 1.07713719714608]
@@ -154,9 +162,11 @@ def policy(method):
 
 
 def run_trial(job):
-    method, solver, spec, para, alpha, retry, exact, fallback, scuff, push, stall_tag = job
+    method, solver, spec, para, alpha, retry, exact, fallback, scuff, push, stall_tag, plan_domain, strict, reach3 = job
     stall = None if alpha is None else Stall(alpha, os.path.join(ROOT, 'results', 'stall_g_%s.mat' % stall_tag))
     b1, pol = load_b1(para) if exact else None, policy(method)
+    l1 = load_ell_y1(para) if plan_domain else None
+    r3 = Reach3(para, reach3) if reach3 else None
     fmax, mode, pseed = push
     prng = np.random.default_rng([pseed, spec['trial']])
     w = walker(); w.scuff_window = 0.0                  # warm-up on Liu's event logic, so the starts match the runs without --scuff
@@ -170,9 +180,10 @@ def run_trial(job):
         _, dqL = w.liu_state(); y1 = dqL[2] + dqL[3] + dqL[4] / 2
         d = spec['ref'][k - 1:k + 2]
         t0 = time.time()
-        o = pol(y1, d, preP, k) if pol else solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver, para_file=para, stall=stall, b1=b1)
+        o = pol(y1, d, preP, k) if pol else solve(method, y1, d, spec['guess'][k - 1], preP, solver=solver, para_file=para, stall=stall,
+                                                  b1=b1, l1=l1, strict=strict, r3=r3)
         g0 = feasible_start(y1, d, preP, para, stall, b1) if retry and o['status'] == 'infeasible' else None
-        if g0 is not None: o = solve(method, y1, d, g0, preP, solver=solver, para_file=para, stall=stall, b1=b1)
+        if g0 is not None: o = solve(method, y1, d, g0, preP, solver=solver, para_file=para, stall=stall, b1=b1, l1=l1, strict=strict, r3=r3)
         t_opt = time.time() - t0
         row = dict(base, start_record=rec, k=k, v_des=d[0], y1=y1, p1m=preP[0], p2m=preP[1], opt_status=o['status'],
                    cost=o['cost'], max_c=o['max_c'], retried=int(g0 is not None), fallback=0, t_opt=t_opt)
@@ -206,8 +217,11 @@ if __name__ == '__main__':
     ap.add_argument('--stall', type=float, default=None, help='alpha of the stall check (proposed only)')
     ap.add_argument('--stall-tag', default='w2', help='stall model results/stall_g_<TAG>.mat')
     ap.add_argument('--exact', action='store_true', help="exact first-step check in place of Liu's ell (proposed only)")
+    ap.add_argument('--reach3', choices=['full', 'lower', 'ystar'], default=None, help='exact 3-step reach rows, with --exact (proposed only)')
     ap.add_argument('--retry', action='store_true', help='restart failed solves from a feasible grid gait (proposed only)')
     ap.add_argument('--fallback', action='store_true', help='no feasible answer: run the last certified plan, then stop (proposed only)')
+    ap.add_argument('--plan-domain', action='store_true', help="plan gaits over the gait domain with ell_y1 rows, not Liu's disc P' (proposed only)")
+    ap.add_argument('--strict', action='store_true', help='fmincon: an early stop that breaks a constraint counts as no answer')
     ap.add_argument('--scuff', type=float, default=0.0, help='let a swing-toe re-touch within SEC of touchdown through (0 = off)')
     ap.add_argument('--push', type=float, default=0.0, help='push size FMAX (N) on a share of the decision steps (0 = off)')
     ap.add_argument('--push-mode', choices=['id', 'fixed'], default='id', help='F ~ U[-FMAX, FMAX] (id) or +-FMAX (fixed)')
@@ -217,19 +231,21 @@ if __name__ == '__main__':
     a = ap.parse_args()
     if not (a.method in ('naive', 'proposed') or (a.method.startswith('rl:') and len(a.method) > 3)
             or (a.method.startswith('vf:') and a.method.count(':') == 2)): ap.error('method: naive, proposed, rl:NAME or vf:TAG:TAU')
-    if (a.stall is not None or a.retry or a.exact or a.fallback) and a.method != 'proposed': ap.error('--stall, --exact, --retry and --fallback need the proposed method')
+    if (a.stall is not None or a.retry or a.exact or a.fallback or a.plan_domain) and a.method != 'proposed':
+        ap.error('--stall, --exact, --retry, --fallback and --plan-domain need the proposed method')
     if a.retry and a.fallback: ap.error('--retry or --fallback, not both')
+    if a.reach3 and not a.exact: ap.error('--reach3 needs --exact')
     para = PARA_FILE if a.para is None else os.path.join(ROOT, 'results', 'liu_%s_dom' % a.para, 'online_para.mat')
     pol = ':' in a.method
     pct = lambda x: '%02d' % round(100 * x) if abs(100 * x - round(100 * x)) < 1e-9 else ('%g' % (100 * x)).replace('.', 'p')
     name = '_'.join([a.protocol, a.method.replace(':', '-')] + ([a.para] if a.para else []) + (['g' + pct(a.stall)] if a.stall else [])
-                    + ([a.stall_tag] if a.stall and a.stall_tag != 'w2' else []) + ['exact'] * a.exact + ['retry'] * a.retry + ['fallback'] * a.fallback
-                    + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + (['push%g%s' % (a.push, 'fixed' * (a.push_mode == 'fixed'))] if a.push else [])
+                    + ([a.stall_tag] if a.stall and a.stall_tag != 'w2' else []) + ['exact'] * a.exact + ({'full': ['reach3'], 'lower': ['reach3low'], 'ystar': ['reach3ys']}[a.reach3] if a.reach3 else []) + ['retry'] * a.retry + ['fallback'] * a.fallback
+                    + ['plandom'] * a.plan_domain + ['strict'] * a.strict + (['scuff%d' % round(1000 * a.scuff)] if a.scuff else []) + (['push%g%s' % (a.push, 'fixed' * (a.push_mode == 'fixed'))] if a.push else [])
                     + (['ps%d' % a.push_seed] if a.push and a.push_seed != 7 else []) + ([] if pol else [a.solver]))
     S = specs(a.protocol, a.method)
     lo, hi = [int(x) if x else None for x in a.trials.split(':')]
-    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback, a.scuff, (a.push, a.push_mode, a.push_seed), a.stall_tag)
-            for s in S[lo:hi]]
+    jobs = [(a.method, a.solver, s, para, a.stall, a.retry, a.exact, a.fallback, a.scuff, (a.push, a.push_mode, a.push_seed), a.stall_tag,
+             a.plan_domain, a.strict, a.reach3) for s in S[lo:hi]]
     t0 = time.time()
     with Pool(min(a.procs, len(jobs))) as pool: out = pool.map(run_trial, jobs, chunksize=1)
     D = pd.DataFrame([r for rows in out for r in rows]).sort_values(['trial', 'k'])
