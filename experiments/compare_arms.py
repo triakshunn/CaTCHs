@@ -11,8 +11,8 @@ Per arm and condition, over trials whose warm-up succeeded:
              decisions on the stored plan / the previous gait
 Writes results/compare_push.csv and results/compare_push.png (failures and tracking against the push condition), and for
 the matched-budget sweep (Dec 8) results/compare_frontier.csv and .png: per push condition, tracking against per-step
-failures, one curve per method over its own setting (ours alpha_band at alpha_stall 0.5% and 1%, RL's C, the calibrated
-filter's alpha); missing runs are skipped.
+failures, one curve per method over its own setting (ours alpha_band at alpha_stall 0.5% and 1%, with the plan over the gait
+domain, trials.py --plan-domain; RL's C; the calibrated filter's alpha); missing runs are skipped.
 Usage:  uv run python experiments/compare_arms.py"""
 import os, sys
 import numpy as np, pandas as pd
@@ -29,9 +29,9 @@ ARMS = [('Ours (10% + threshold 1%)', 'random300_proposed_push150_confout_a10_g0
 CONDS = [('0 N', ''), ('ID', '_push150'), ('150 N', '_push150fixed'), ('200 N', '_push200fixed'), ('250 N', '_push250fixed'),
          ('300 N', '_push300fixed')]
 STATED = {'Ours (10% + threshold 1%)': 0.11}
-OURS = 'random300_proposed_push150_confout_a{b}_g{s}_push150_exact_fallback_scuff30{{c}}_fmincon'
+OURS = 'random300_proposed_push150_confout_a{b}_g{s}_push150_exact_fallback_plandom_scuff30{{c}}_fmincon'
 CURVES = [('Ours, threshold 0.5%', [('%g%%' % (b + 0.5), OURS.format(b=t, s='0p5'), (b + 0.5) / 100)
-                                    for b, t in ((0.5, '0p5'), (4, '04'), (9, '09'), (19, '19'))]),
+                                    for b, t in ((2, '02'), (4, '04'), (9, '09'), (19, '19'))]),
           ('Ours, threshold 1%', [('%g%%' % (b + 1), OURS.format(b=t, s='01'), (b + 1) / 100)
                                   for b, t in ((4, '04'), (9, '09'), (10, '10'), (19, '19'))]),
           ('DR RL', [('C = %d' % C, 'random300_rl-c%d_scuff30{c}' % C, None) for C in (0, 5, 50)]),

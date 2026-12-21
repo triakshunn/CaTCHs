@@ -1,9 +1,13 @@
-function [P,warn] = online_opt_stall(y1,desire_speed,n,preP,P0,stall_file,tau,b1_file)
+function [P,warn] = online_opt_stall(y1,desire_speed,n,preP,P0,stall_file,tau,b1_file,y1_file)
 % Plan steps R5 and R5b: Liu's online_opt_speedtracker.m with two optional changes on the first step P(i).
 %   stall_file, tau: one more constraint, the stall check of experiments/stall_check.py, g(y1(i),P(i),(P(i)-P(i-1))/2) - tau <= 0
 %     (scaled), with g = M*prod(x.^p,2) from stall_file (results/stall_g_w2.mat); stall_file = '' for none.
 %   b1_file: row 6, Liu's ell, replaced by the exact first-step check yhat1(y1(i),P(i)) + B1_low(y1(i),P(i)) >= 0 rad/s
 %     (scaled), with B1_low from b1_file (B1_low.mat of export_b1.m), as mpc/liu_mpc.py; '' or absent for Liu's ell.
+%   y1_file: the plan gaits P(i+1), P(i+2) range over Liu's gait domain (the polygon of rows 1-2, as his (OL)) instead of
+%     his code's disc P': rows 3-4 become the polygon's upper edge for them, and its lower edge and
+%     -ell_y1(P(i+1)), -ell_y1(P(i+2)) <= 0 follow as the last 4 rows, with ell_y1 from y1_file (ell_y1_online.mat of
+%     gen_ell_y1.m); '' or absent for the disc.
 % Everything else is Liu's, unchanged.
 % This function helps to solve the online MPC optimization (OL) in a speed 
 % tracking scenario.
@@ -25,6 +29,7 @@ function [P,warn] = online_opt_stall(y1,desire_speed,n,preP,P0,stall_file,tau,b1
     load my_bnd.mat
     S = []; if ~isempty(stall_file), S = load(stall_file); end
     B = []; if nargin > 7 && ~isempty(b1_file), B = load(b1_file); B = B.B1; end
+    E1 = []; if nargin > 8 && ~isempty(y1_file), E1 = load(y1_file); E1 = E1.L1; end
     
     if y1 < 0
         warn = 1;
@@ -44,7 +49,7 @@ function [P,warn] = online_opt_stall(y1,desire_speed,n,preP,P0,stall_file,tau,b1
     
     fun = @(p)speedtrack(p,desire_speed,para,n);
 
-    nonlcon = @(p)nlconstr(p,y1,para,preP,S,tau,B,y1zero);
+    nonlcon = @(p)nlconstr(p,y1,para,preP,S,tau,B,y1zero,E1);
     LB = [-0.8775   -0.7039];
     LB = [LB, LB, LB];
     UB = [0.8881    0.7498];
@@ -117,7 +122,7 @@ function [f,g] = speedtrack(p,d,para,n)
     end
 end
 
-function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
+function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero,E1)
    % normilize chart: pi -- > 0
    %                  pi/2 --> -1.5708
    %                  3pi/2 --> 1.5708
@@ -131,7 +136,7 @@ function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
     0.8881    0.2986];
     
     ceq = [];
-    c = zeros(15+~isempty(S),1); 
+    c = zeros(15+~isempty(S)+4*~isempty(E1),1);
     
     % set the domain
     c(1) = p(2) - ( (pt(4,2)-pt(3,2))/(pt(4,1)-pt(3,1))*(p(1)-pt(3,1))+pt(3,2) );
@@ -142,6 +147,10 @@ function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
     temp = p(5:6);
     temp = repmat(temp,size(para.Pprime.f.p,1),1);
     c(4) = - para.Pprime.f.M * prod(temp.^para.Pprime.f.p, 2);
+    if ~isempty(E1)   % plan gaits in the gait domain: the polygon's upper edge here, its lower edge at the end
+        c(3) = p(4) - ( (pt(4,2)-pt(3,2))/(pt(4,1)-pt(3,1))*(p(3)-pt(3,1))+pt(3,2) );
+        c(4) = p(6) - ( (pt(4,2)-pt(3,2))/(pt(4,1)-pt(3,1))*(p(5)-pt(3,1))+pt(3,2) );
+    end
     temp = [y1,p(1:2)];
     temp = repmat(temp,size(para.exclude.f.p,1),1);
     c(5) = -1 + para.exclude.f.M * prod(temp.^para.exclude.f.p, 2);
@@ -215,7 +224,16 @@ function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
         x = [y1, p(1:2), (p(1:2)-prep)/2];
         c(16) = S.M * prod(repmat(x,size(S.p,1),1).^S.p, 2) - tau;
     end
-    
+
+    % plan gaits: the polygon's lower edge, then -ell_y1(P(i+1)), -ell_y1(P(i+2)) <= 0
+    if ~isempty(E1)
+        k = 15+~isempty(S);
+        c(k+1) =-p(4) + ( (pt(6,2)-pt(5,2))/(pt(6,1)-pt(5,1))*(p(3)-pt(5,1))+pt(5,2) );
+        c(k+2) =-p(6) + ( (pt(6,2)-pt(5,2))/(pt(6,1)-pt(5,1))*(p(5)-pt(5,1))+pt(5,2) );
+        c(k+3) = - E1.f.M * prod(repmat(p(3:4),size(E1.f.p,1),1).^E1.f.p, 2);
+        c(k+4) = - E1.f.M * prod(repmat(p(5:6),size(E1.f.p,1),1).^E1.f.p, 2);
+    end
+
     
     if nargout > 2
        dceq = [];
@@ -230,6 +248,10 @@ function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
        temp = p(5:6);
        temp = repmat(temp,size(para.Pprime.df.p,1),1);
        dc(4,:) = -[0,0,0,0,para.Pprime.df.M(1,:) * prod(temp.^para.Pprime.df.p, 2), para.Pprime.df.M(2,:) * prod(temp.^para.Pprime.df.p, 2)];
+       if ~isempty(E1)
+           dc(3,:) = [0,0,-(pt(4,2)-pt(3,2))/(pt(4,1)-pt(3,1)), 1,0,0];
+           dc(4,:) = [0,0,0,0,-(pt(4,2)-pt(3,2))/(pt(4,1)-pt(3,1)), 1];
+       end
        temp = [y1,p(1:2)];
        temp = repmat(temp,size(para.exclude.df.p,1),1); 
        dc(5,:) = [para.exclude.df.M(1,:) * prod(temp.^para.exclude.df.p, 2)...
@@ -322,6 +344,16 @@ function [c,ceq,dc,dceq] = nlconstr(p,y1,para,prep,S,tau,B,y1zero)
                dg(j) = S.M * (S.p(:,j) .* prod(repmat(x,size(S.p,1),1).^e, 2));
            end
            dc(16,:) = [dg(2)+dg(4)/2, dg(3)+dg(5)/2, 0,0,0,0];
+       end
+
+       if ~isempty(E1)
+           k = 15+~isempty(S);
+           dc(k+1,:) = [0,0, (pt(6,2)-pt(5,2))/(pt(6,1)-pt(5,1)), -1,0,0];
+           dc(k+2,:) = [0,0,0,0, (pt(6,2)-pt(5,2))/(pt(6,1)-pt(5,1)), -1];
+           temp = repmat(p(3:4),size(E1.df.p,1),1);
+           dc(k+3,:) = -[0,0,E1.df.M(1,:) * prod(temp.^E1.df.p, 2), E1.df.M(2,:) * prod(temp.^E1.df.p, 2),0,0];
+           temp = repmat(p(5:6),size(E1.df.p,1),1);
+           dc(k+4,:) = -[0,0,0,0,E1.df.M(1,:) * prod(temp.^E1.df.p, 2), E1.df.M(2,:) * prod(temp.^E1.df.p, 2)];
        end
     
     

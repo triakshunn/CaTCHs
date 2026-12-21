@@ -9,8 +9,11 @@ constraint violation above fmincon's ConstraintTolerance (1e-6).
 Optional stall check (Stall, plan step R5): one more constraint on P(i), g(y1, P(i), (P(i) - P(i-1)) / 2) <= tau, from
 experiments/stall_check.py; with fmincon it runs matlab/liu_matlab/online_opt_stall.m, Liu's optimizer with that row added.
 Optional exact check (b1 = mpc.polys.load_b1, plan step R5b; with fmincon, online_opt_stall.m with B1_low.mat): row 5, Liu's ell (an SOS inner approximation),
-is replaced by the first step's exact lower edge, y1hat + B1_low >= 0 rad/s. One step on any gait in K never takes y1 below
-0 from a speed in [0, 3.6] rad/s in any of our bound sets, so that edge alone certifies the whole horizon."""
+is replaced by the first step's exact lower edge, y1hat + B1_low >= 0 rad/s. One step on any gait in K (Liu's disc P') never
+takes y1 below 0 from a speed in [0, 3.6] rad/s in our bound sets with alpha_band >= 4% (it does at 0.5%).
+Optional plan domain (l1 = mpc.polys.load_ell_y1; with fmincon, online_opt_stall.m with ell_y1_online.mat): the plan gaits
+P(i+1), P(i+2) range over the gait domain polygon, as Liu's (OL), instead of P'; ell_y1 >= 0 on each
+(matlab/liu_matlab/gen_ell_y1.m) certifies y1 >= 0 on those steps from any y1 in [0, 3.6] rad/s."""
 import io, os, time, warnings
 import numpy as np, scipy.io as sio
 from scipy.optimize import minimize, Bounds, NonlinearConstraint
@@ -61,14 +64,19 @@ class Stall:
         return f
 
 
-def constraints_proposed(p, y1s, prep2s, L, stall=None, b1=None):
+def constraints_proposed(p, y1s, prep2s, L, stall=None, b1=None, l1=None):
     """online_opt_speedtracker.m nlconstr: 15 constraints (c <= 0) and their 15 x 6 Jacobian; with stall (Stall.at), a
-    16th row, the stall check on P(i); with b1 (load_b1), row 5 is the exact first-step check in place of ell."""
+    16th row, the stall check on P(i); with b1 (load_b1), row 5 is the exact first-step check in place of ell; with l1
+    (load_ell_y1), rows 2-3 are the plan gaits' polygon upper edges in place of P', and 4 rows follow at the end: their
+    lower edges and -ell_y1 on each (online_opt_stall.m's y1_file)."""
     c, J = np.zeros(15), np.zeros((15, 6))
     p1, p2, p3, p4, p5, p6 = p
     c[0:2], J[0:2, 0:2] = polygon(p1, p2)                                          # P(i) in the gait domain
     c[2], J[2, 2:4] = -L['Pprime'](p3, p4), -L['Pprime'].grad(p3, p4)             # P(i+1), P(i+2) in K
     c[3], J[3, 4:6] = -L['Pprime'](p5, p6), -L['Pprime'].grad(p5, p6)
+    if l1 is not None:                                                              # plan gaits in the gait domain (OL)
+        (c[2], _), (J[2, 2:4], _) = polygon(p3, p4)
+        (c[3], _), (J[3, 4:6], _) = polygon(p5, p6)
     c[4], J[4, 0:2] = -1 + L['exclude'](y1s, p1, p2), L['exclude'].grad(y1s, p1, p2)
     c[5], J[5, 0:2] = -L['ell'](y1s, p1, p2) * 100, -L['ell'].grad(y1s, p1, p2) * 100          # y1 >= 0 for N steps
     if b1 is not None:                                                              # exact: y1(i+1) >= 0 rad/s
@@ -90,6 +98,12 @@ def constraints_proposed(p, y1s, prep2s, L, stall=None, b1=None):
     if stall is not None:
         s, gs = stall(p[:2])
         c, J = np.r_[c, s], np.r_[J, [np.r_[gs, 0, 0, 0, 0]]]
+    if l1 is not None:                                                              # lower edges, then ell_y1 >= 0
+        (_, lo3), (_, g3) = polygon(p3, p4)
+        (_, lo5), (_, g5) = polygon(p5, p6)
+        E = np.zeros((4, 6))
+        E[0, 2:4], E[1, 4:6], E[2, 2:4], E[3, 4:6] = g3, g5, -l1.grad(p3, p4), -l1.grad(p5, p6)
+        c, J = np.r_[c, lo3, lo5, -l1(p3, p4), -l1(p5, p6)], np.r_[J, E]
     return c, J
 
 
@@ -143,16 +157,19 @@ def matlab_engine(para_file=PARA_FILE):
     return _eng
 
 
-def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE, stall=None, b1=None):
-    """Liu's own optimizer call, exactly as his run_Example_*.m scripts make it (online_opt_stall.m with a stall check or
-    the exact check, b1 = load_b1(para_file)); status parsed from fmincon's message."""
+def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE, stall=None, b1=None, l1=None):
+    """Liu's own optimizer call, exactly as his run_Example_*.m scripts make it (online_opt_stall.m with a stall check,
+    the exact check, b1 = load_b1(para_file), or the plan domain, l1 = load_ell_y1(para_file)); status parsed from
+    fmincon's message."""
     import matlab
     eng, msg = matlab_engine(para_file), io.StringIO()
     d = matlab.double([[float(x)] for x in desired])               # ref(k:k+2), a column
-    if method == 'proposed' and (stall is not None or b1 is not None):
+    if method == 'proposed' and (stall is not None or b1 is not None or l1 is not None):
         P, _ = eng.online_opt_stall(float(y1), d, 100.0, matlab.double([list(map(float, preP))]),
                                     matlab.double([list(map(float, guess))]), stall.path if stall else '', stall.tau if stall else 0.0,
-                                    os.path.join(os.path.dirname(para_file), 'B1_low.mat') if b1 else '', nargout=2, stdout=msg, stderr=msg)
+                                    os.path.join(os.path.dirname(para_file), 'B1_low.mat') if b1 else '',
+                                    os.path.join(os.path.dirname(para_file), 'ell_y1_online.mat') if l1 else '',
+                                    nargout=2, stdout=msg, stderr=msg)
     elif method == 'proposed':
         P, _ = eng.online_opt_speedtracker(float(y1), d, 100.0, matlab.double([list(map(float, preP))]),
                                            matlab.double([list(map(float, guess))]), nargout=2, stdout=msg, stderr=msg)
@@ -164,10 +181,13 @@ def solve_fmincon(method, y1, desired, guess, preP, para_file=PARA_FILE, stall=N
     return P, 'stopped' if 'stopped prematurely' in msg.getvalue() else 'ok'
 
 
-def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_file=PARA_FILE, maxiter=10000, stall=None, b1=None):
+def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_file=PARA_FILE, maxiter=10000, stall=None, b1=None,
+          l1=None, strict=False):
     """One MPC decision. y1 = theta-dot at this mid-stance; desired = 3 desired speeds (ref(k:k+2));
     guess = Liu's fmincon starting guess for P(i), unscaled; preP = gait applied at the previous decision (proposed only);
-    stall = a Stall to add the stall check; b1 = load_b1(para_file) for the exact check (both proposed only).
+    stall = a Stall to add the stall check; b1 = load_b1(para_file) for the exact check; l1 = load_ell_y1(para_file) for
+    the plan over the gait domain (all three proposed only); strict = fmincon's early stop that breaks a constraint
+    (max_c > FEAS_TOL) counts as no answer ('infeasible'), not applied as in Liu's loop.
     Returns dict: P (6, unscaled [P(i), P(i+1), P(i+2)]) or None; status: 'ok', 'stopped' (solver stopped early but
     feasible: applied, as fmincon's exitflag 0), 'infeasible' (no answer, as exitflag -2) or 'y1<0'; cost; max_c (largest
     constraint value); nit (solver iterations)."""
@@ -177,15 +197,18 @@ def solve(method, y1, desired, guess, preP=None, solver='trust-constr', para_fil
     y1s = scale_y1(y1)
     st = None if stall is None else stall.at(y1s, scale_P(preP))
     if solver == 'fmincon':
-        P, status = solve_fmincon(method, y1, desired, guess, preP, para_file, stall, b1)
+        P, status = solve_fmincon(method, y1, desired, guess, preP, para_file, stall, b1, l1)
         if P is None: return dict(P=None, status=status, cost=np.nan, max_c=np.nan, nit=np.nan)
         p = scale_P(P.reshape(3, 2)).ravel()
-        c = constraints_proposed(p, y1s, scale_P(preP)[1], L, st, b1)[0] if method == 'proposed' else constraints_naive(p, y1s, L)[0]
-        return dict(P=P, status=status, cost=cost(p, desired, L)[0], max_c=float(np.max(c)), nit=np.nan)
+        c = constraints_proposed(p, y1s, scale_P(preP)[1], L, st, b1, l1)[0] if method == 'proposed' else constraints_naive(p, y1s, L)[0]
+        max_c = float(np.max(c))
+        if strict and status == 'stopped' and max_c > FEAS_TOL:     # --strict: no answer, so the fallback (or a stop) follows
+            return dict(P=None, status='infeasible', cost=np.nan, max_c=max_c, nit=np.nan)
+        return dict(P=P, status=status, cost=cost(p, desired, L)[0], max_c=max_c, nit=np.nan)
     if method == 'proposed':
         x0 = np.r_[scale_P(guess), 0.6, 0.3, 0.6, 0.3]
         prep2s = scale_P(preP)[1]
-        con = lambda p: constraints_proposed(p, y1s, prep2s, L, st, b1)
+        con = lambda p: constraints_proposed(p, y1s, prep2s, L, st, b1, l1)
     elif method == 'naive':
         x0 = np.r_[scale_P(guess), 0, 0, 0, 0]
         con = lambda p: constraints_naive(p, y1s, L)
